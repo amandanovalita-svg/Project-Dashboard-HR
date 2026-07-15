@@ -65,6 +65,17 @@
   }
   .brand h1{ font-family:Calibri,'Segoe UI',Helvetica,Arial,sans-serif; font-size:16px; font-weight:700; margin:0; letter-spacing:-0.01em; color:var(--sidebar-ink); }
   .brand p{ margin:2px 0 0; font-size:12px; color:var(--sidebar-ink-soft); }
+  .sync-status{
+    margin-top:10px; font-size:10.5px; padding:5px 9px; border-radius:6px; width:fit-content;
+    display:flex; align-items:center; gap:6px; background:rgba(255,255,255,0.08); color:var(--sidebar-ink-soft);
+  }
+  .sync-status .sync-dot{ width:6px; height:6px; border-radius:50%; flex:none; background:#9AA4B8; }
+  .sync-status.live{ color:#B7F0C8; }
+  .sync-status.live .sync-dot{ background:#3FCE72; }
+  .sync-status.local{ color:#F5D48A; }
+  .sync-status.local .sync-dot{ background:#E0A93F; }
+  .sync-status.error{ color:#F5A89A; }
+  .sync-status.error .sync-dot{ background:#D9584A; }
 
   .nav-group{display:flex;flex-direction:column;gap:2px;}
   .nav-label{ font-size:10.5px; text-transform:uppercase; letter-spacing:0.09em; color:var(--sidebar-ink-soft); font-weight:600; margin:0 0 8px 2px; }
@@ -475,6 +486,7 @@
       <div class="mark">PD</div>
       <h1>Project Dashboard Update</h1>
       <p>Ringkasan status seluruh project</p>
+      <div id="syncStatus" class="sync-status"><span class="sync-dot"></span><span id="syncStatusText">Memeriksa status sinkronisasi...</span></div>
     </div>
 
     <button class="overview-toggle" id="toggleOverviewBtn">
@@ -862,8 +874,87 @@
     </div>
   </div>
 </div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<script>
 const SUPABASE_URL = "https://lbgkspyqxcwzxlhydzww.supabase.co/rest/v1/";
-const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxiZ2tzcHlxeGN3enhsaHlkend3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQwODAxMjYsImV4cCI6MjA5OTY1NjEyNn0.Cw7eT1_i4k9z42t3hIHupWfIjEU3SZ5FydwQ2YLPe38";  
+const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxiZ2tzcHlxeGN3enhsaHlkend3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQwODAxMjYsImV4cCI6MjA5OTY1NjEyNn0.Cw7eT1_i4k9z42t3hIHupWfIjEU3SZ5FydwQ2YLPe38";
+const SUPABASE_ENABLED = !!(SUPABASE_URL && SUPABASE_ANON_KEY);
+const SUPABASE_ROW_ID = "main";
+let supabaseClient = null;
+if(SUPABASE_ENABLED){
+  supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+}
+
+function setSyncStatus(mode, text){
+  const el = document.getElementById('syncStatus');
+  if(!el) return;
+  el.className = 'sync-status ' + mode;
+  document.getElementById('syncStatusText').textContent = text;
+}
+
+async function fetchRemoteExtra(){
+  if(!supabaseClient) return null;
+  try{
+    const { data, error } = await supabaseClient
+      .from('dashboard_state')
+      .select('data, updated_at')
+      .eq('id', SUPABASE_ROW_ID)
+      .maybeSingle();
+    if(error){ console.warn('Supabase fetch error:', error.message); return null; }
+    return data ? data.data : null;
+  }catch(e){ console.warn('Supabase fetch exception:', e); return null; }
+}
+
+async function pushRemoteExtra(){
+  if(!supabaseClient) return;
+  try{
+    const { error } = await supabaseClient
+      .from('dashboard_state')
+      .upsert({ id: SUPABASE_ROW_ID, data: extra, updated_at: new Date().toISOString() });
+    if(error) console.warn('Supabase save error:', error.message);
+  }catch(e){ console.warn('Supabase save exception:', e); }
+}
+
+function isEditingSomething(){
+  if(editingMainInfo || editingSubId || editingMomId) return true;
+  const openForms = ['subForm','momForm','linkForm'];
+  return openForms.some(id=>{
+    const el = document.getElementById(id);
+    return el && el.style.display !== 'none' && el.style.display !== '';
+  });
+}
+
+function subscribeRealtime(){
+  if(!supabaseClient) return;
+  supabaseClient
+    .channel('dashboard_state_changes')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'dashboard_state', filter: `id=eq.${SUPABASE_ROW_ID}` }, (payload)=>{
+      const incoming = payload.new && payload.new.data;
+      if(!incoming) return;
+      extra = { moms:{}, links:{}, evals:{}, subProjects:{}, customProjects:[], deletedIds:[], overrides:{}, ...incoming };
+      try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(extra)); }catch(e){}
+      rebuildData();
+      DATA.forEach(p=> ensureExtraSlots(p));
+      populateDirectorateFilter();
+      renderRows();
+      renderCharts();
+      if(currentProjectId !== null && !isEditingSomething()){
+        const p = DATA.find(x=>x.id===currentProjectId);
+        if(p){
+          document.getElementById('dName').textContent = p.name;
+          document.getElementById('dDesc').textContent = p.desc;
+          renderRingkasanTab(p);
+          renderSubTab(p);
+          renderMomTab(p);
+          renderLinkTab(p);
+          renderEvalTab(p);
+        }
+      }
+    })
+    .subscribe();
+}
+</script>
 <script>
 const SEED_DATA = [
   {
@@ -1126,7 +1217,10 @@ function loadExtra(){
     return {...fallback, ...parsed};
   }catch(e){ return fallback; }
 }
-function saveExtra(){ try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(extra)); }catch(e){} }
+function saveExtra(){
+  try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(extra)); }catch(e){}
+  pushRemoteExtra();
+}
 function genId(){ return 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2,6); }
 let extra = loadExtra();
 
@@ -2353,6 +2447,36 @@ document.querySelectorAll('.chart-toggle-header').forEach(header=>{
 /* ---------------- init ---------------- */
 renderCharts();
 renderRows();
+
+/* Setelah render awal dari cache lokal (instan), sinkronkan dengan data
+   di Supabase (jika dikonfigurasi) supaya konsisten dengan browser lain,
+   lalu aktifkan realtime agar perubahan dari device lain otomatis muncul. */
+async function syncWithSupabaseOnLoad(){
+  if(!SUPABASE_ENABLED){
+    setSyncStatus('local', 'Mode lokal — data hanya tersimpan di browser ini');
+    return;
+  }
+  setSyncStatus('local', 'Menyambungkan ke server...');
+  try{
+    const remote = await fetchRemoteExtra();
+    if(remote){
+      extra = { moms:{}, links:{}, evals:{}, subProjects:{}, customProjects:[], deletedIds:[], overrides:{}, ...remote };
+      try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(extra)); }catch(e){}
+    }
+    rebuildData();
+    DATA.forEach(p=> ensureExtraSlots(p));
+    await pushRemoteExtra();
+    populateDirectorateFilter();
+    renderRows();
+    renderCharts();
+    subscribeRealtime();
+    setSyncStatus('live', 'Tersambung — data sama di semua browser');
+  }catch(e){
+    console.warn('Supabase sync gagal:', e);
+    setSyncStatus('error', 'Gagal sambung ke server — pakai data lokal');
+  }
+}
+syncWithSupabaseOnLoad();
 </script>
 
 </body>
