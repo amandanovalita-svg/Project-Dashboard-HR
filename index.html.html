@@ -892,7 +892,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script>
-  
 const SUPABASE_URL = "https://cambththaadoxolxydjv.supabase.co";
 const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNhbWJ0aHRoYWFkb3hvbHh5ZGp2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQwOTY3NTEsImV4cCI6MjA5OTY3Mjc1MX0.63vlfwiNC2f9uRDWemutLlHjaZF-eFZWmzoggzKfUlk";
 const SUPABASE_ENABLED = !!(SUPABASE_URL && SUPABASE_ANON_KEY);
@@ -929,8 +928,16 @@ async function pushRemoteExtra(){
     const { error } = await supabaseClient
       .from('dashboard_state')
       .upsert({ id: SUPABASE_ROW_ID, data: extra, updated_at: new Date().toISOString() });
-    if(error) console.warn('Supabase save error:', error.message);
-  }catch(e){ console.warn('Supabase save exception:', e); }
+    if(error){
+      console.warn('Supabase save error:', error.message);
+      setSyncStatus('error', 'Gagal simpan ke server: ' + error.message);
+      return;
+    }
+    setSyncStatus('live', 'Tersambung — data sama di semua browser');
+  }catch(e){
+    console.warn('Supabase save exception:', e);
+    setSyncStatus('error', 'Gagal simpan ke server: ' + e.message);
+  }
 }
 
 function isEditingSomething(){
