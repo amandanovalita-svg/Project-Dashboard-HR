@@ -77,6 +77,13 @@
   .sync-status.error{ color:#F5A89A; }
   .sync-status.error .sync-dot{ background:#D9584A; }
 
+  .backup-btn{
+    width:100%; text-align:center; display:block; box-sizing:border-box;
+    background:rgba(255,255,255,0.06); border:1px solid var(--sidebar-line); color:rgba(255,255,255,0.85);
+    padding:8px 10px; border-radius:7px; font-size:11.5px; cursor:pointer; font-family:inherit;
+  }
+  .backup-btn:hover{ background:rgba(255,255,255,0.12); }
+
   .nav-group{display:flex;flex-direction:column;gap:2px;}
   .nav-label{ font-size:10.5px; text-transform:uppercase; letter-spacing:0.09em; color:var(--sidebar-ink-soft); font-weight:600; margin:0 0 8px 2px; }
   .filter-btn{
@@ -526,6 +533,13 @@
       <div class="legend-item"><span class="dot" style="background:var(--signal-slate)"></span> Selesai</div>
       <div class="legend-item"><span class="dot" style="background:var(--signal-gray)"></span> Belum Mulai</div>
     </div>
+    <div style="display:flex; flex-direction:column; gap:7px; padding-top:14px; border-top:1px solid var(--sidebar-line);">
+      <label class="backup-btn" for="importExcelInput" style="background:#3B63B5; border-color:#3B63B5;">⬆ Import dari Excel (.xlsx)</label>
+      <input type="file" id="importExcelInput" accept=".xlsx,.xls" style="display:none;">
+      <button id="exportDataBtn" class="backup-btn">⬇ Unduh Backup Data (.json)</button>
+      <label class="backup-btn" for="importDataInput">⬆ Import Backup Data (.json)</label>
+      <input type="file" id="importDataInput" accept="application/json" style="display:none;">
+    </div>
   </aside>
 
   <!-- MAIN -->
@@ -876,9 +890,11 @@
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script>
-const SUPABASE_URL = "https://lbgkspyqxcwzxlhydzww.supabase.co";
-const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxiZ2tzcHlxeGN3enhsaHlkend3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQwODAxMjYsImV4cCI6MjA5OTY1NjEyNn0.Cw7eT1_i4k9z42t3hIHupWfIjEU3SZ5FydwQ2YLPe38";
+  
+const SUPABASE_URL = "https://cambththaadoxolxydjv.supabase.co";
+const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNhbWJ0aHRoYWFkb3hvbHh5ZGp2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQwOTY3NTEsImV4cCI6MjA5OTY3Mjc1MX0.63vlfwiNC2f9uRDWemutLlHjaZF-eFZWmzoggzKfUlk";
 const SUPABASE_ENABLED = !!(SUPABASE_URL && SUPABASE_ANON_KEY);
 const SUPABASE_ROW_ID = "main";
 let supabaseClient = null;
@@ -893,17 +909,18 @@ function setSyncStatus(mode, text){
   document.getElementById('syncStatusText').textContent = text;
 }
 
-async function fetchRemoteExtra(){
-  if(!supabaseClient) return null;
-  try{
-    const { data, error } = await supabaseClient
-      .from('dashboard_state')
-      .select('data, updated_at')
-      .eq('id', SUPABASE_ROW_ID)
-      .maybeSingle();
-    if(error){ console.warn('Supabase fetch error:', error.message); return null; }
-    return data ? data.data : null;
-  }catch(e){ console.warn('Supabase fetch exception:', e); return null; }
+let syncReady = !SUPABASE_ENABLED;
+let localDirtySinceLoad = false;
+
+async function fetchRemoteState(){
+  if(!supabaseClient) return {found:false, data:null};
+  const { data, error } = await supabaseClient
+    .from('dashboard_state')
+    .select('data, updated_at')
+    .eq('id', SUPABASE_ROW_ID)
+    .maybeSingle();
+  if(error) throw error;
+  return { found: !!data, data: data ? data.data : null };
 }
 
 async function pushRemoteExtra(){
@@ -1218,8 +1235,13 @@ function loadExtra(){
   }catch(e){ return fallback; }
 }
 function saveExtra(){
+  localDirtySinceLoad = true;
   try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(extra)); }catch(e){}
+  if(SUPABASE_ENABLED && !syncReady) return;
   pushRemoteExtra();
+}
+function saveExtraLocalOnly(){
+  try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(extra)); }catch(e){}
 }
 function genId(){ return 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2,6); }
 let extra = loadExtra();
@@ -1260,7 +1282,7 @@ function ensureExtraSlots(p){
 // Seed extra.moms/subProjects sekali dari data bawaan (DATA) supaya semua entry —
 // baik bawaan maupun tambahan — bisa diedit, dihapus, dan action item-nya dicentang.
 DATA.forEach(p=> ensureExtraSlots(p));
-saveExtra();
+saveExtraLocalOnly();
 
 function getMoms(p){ return extra.moms[p.id] || []; }
 function getSubProjects(p){ return extra.subProjects[p.id] || []; }
@@ -2448,6 +2470,131 @@ document.querySelectorAll('.chart-toggle-header').forEach(header=>{
 renderCharts();
 renderRows();
 
+const STATUS_LABEL_TO_KEY = {
+  'on progress':'progress', 'progress':'progress',
+  'delayed':'delayed', 'terlambat':'delayed',
+  'on hold':'hold', 'hold':'hold',
+  'selesai':'done', 'done':'done',
+  'belum mulai':'notstarted', 'not started':'notstarted', 'notstarted':'notstarted'
+};
+const PRIORITY_LABEL_TO_KEY = {
+  'tinggi':'high', 'high':'high',
+  'sedang':'medium', 'medium':'medium',
+  'rendah':'low', 'low':'low'
+};
+
+function normKey(v){ return String(v||'').trim().toLowerCase(); }
+
+document.getElementById('importExcelInput').addEventListener('change', (e)=>{
+  const file = e.target.files[0];
+  if(!file) return;
+  const reader = new FileReader();
+  reader.onload = (ev)=>{
+    try{
+      const wb = XLSX.read(ev.target.result, {type:'array'});
+      const sheetName = wb.SheetNames.find(n => n.toLowerCase().includes('isi data')) || wb.SheetNames[0];
+      const sheet = wb.Sheets[sheetName];
+      const rows = XLSX.utils.sheet_to_json(sheet, {defval:''});
+
+      const newProjects = [];
+      const skipped = [];
+      rows.forEach((row, idx)=>{
+        const name = String(row['Nama Project']||'').trim();
+        const start = String(row['Tanggal Mulai']||'').trim();
+        const end = String(row['Tanggal Selesai']||'').trim();
+        const pic = String(row['PIC']||'').trim();
+        if(!name || !start || !end || !pic){
+          if(name || start || end || pic) skipped.push(`Baris ${idx+2}: data belum lengkap (butuh minimal Nama, Tanggal Mulai, Tanggal Selesai, PIC)`);
+          return;
+        }
+        const statusKey = STATUS_LABEL_TO_KEY[normKey(row['Status'])] || 'notstarted';
+        const priorityKey = PRIORITY_LABEL_TO_KEY[normKey(row['Prioritas'])] || 'medium';
+        const progress = Math.max(0, Math.min(100, parseInt(row['Progress (%)']) || 0));
+        const directorate = String(row['Direktorat']||'').trim() || 'Belum Ditentukan';
+        const desc = String(row['Deskripsi']||'').trim() || '-';
+        const outputsRaw = String(row['Output/Deliverable']||'').trim();
+        const outputs = outputsRaw ? outputsRaw.split(';').map(s=>s.trim()).filter(Boolean) : [];
+
+        newProjects.push({
+          id: Date.now() + idx,
+          name, desc, start, end,
+          status: statusKey, progress, priority: priorityKey,
+          pic, picInitial: picInitialFrom(pic),
+          stakeholders: [{name: pic, role: "PIC", directorate}],
+          outputs,
+          subProjectsSeed: [],
+          links: [],
+          mom: [],
+          evaluation: null
+        });
+      });
+
+      if(newProjects.length === 0){
+        alert('Tidak ada baris valid ditemukan. Pastikan minimal kolom Nama Project, Tanggal Mulai, Tanggal Selesai, dan PIC terisi.');
+        return;
+      }
+
+      let msg = `Ditemukan ${newProjects.length} project valid untuk ditambahkan.`;
+      if(skipped.length) msg += `\n\n${skipped.length} baris dilewati karena data belum lengkap:\n` + skipped.slice(0,10).join('\n');
+      msg += `\n\nLanjutkan menambahkan ${newProjects.length} project ini ke dashboard?`;
+      if(!confirm(msg)) return;
+
+      newProjects.forEach(p=>{
+        extra.customProjects.push(p);
+        ensureExtraSlots(p);
+      });
+      saveExtra();
+      rebuildData();
+      populateDirectorateFilter();
+      renderRows();
+      renderCharts();
+      alert(`Berhasil menambahkan ${newProjects.length} project.`);
+    }catch(err){
+      alert('Gagal membaca file Excel: ' + err.message);
+    }
+  };
+  reader.readAsArrayBuffer(file);
+  e.target.value = '';
+});
+
+document.getElementById('exportDataBtn').addEventListener('click', ()=>{
+  const payload = { exportedAt: new Date().toISOString(), extra };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], {type:'application/json'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `backup-dashboard-project-${new Date().toISOString().slice(0,10)}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+});
+
+document.getElementById('importDataInput').addEventListener('change', (e)=>{
+  const file = e.target.files[0];
+  if(!file) return;
+  const reader = new FileReader();
+  reader.onload = (ev)=>{
+    try{
+      const parsed = JSON.parse(ev.target.result);
+      const incoming = parsed && parsed.extra ? parsed.extra : parsed;
+      if(!incoming || typeof incoming !== 'object'){ alert('File backup tidak valid.'); return; }
+      const total = (incoming.customProjects ? incoming.customProjects.length : 0) + SEED_DATA.length - (incoming.deletedIds ? incoming.deletedIds.length : 0);
+      if(!confirm(`File ini berisi kurang lebih ${total} project. Import akan MENIMPA seluruh data yang sedang tampil (lokal maupun di server). Lanjutkan?`)) return;
+      extra = { moms:{}, links:{}, evals:{}, subProjects:{}, customProjects:[], deletedIds:[], overrides:{}, ...incoming };
+      rebuildData();
+      DATA.forEach(p=> ensureExtraSlots(p));
+      saveExtra();
+      populateDirectorateFilter();
+      renderRows();
+      renderCharts();
+      alert('Import berhasil.');
+    }catch(err){
+      alert('Gagal membaca file backup: ' + err.message);
+    }
+  };
+  reader.readAsText(file);
+  e.target.value = '';
+});
+
 /* Setelah render awal dari cache lokal (instan), sinkronkan dengan data
    di Supabase (jika dikonfigurasi) supaya konsisten dengan browser lain,
    lalu aktifkan realtime agar perubahan dari device lain otomatis muncul. */
@@ -2458,22 +2605,39 @@ async function syncWithSupabaseOnLoad(){
   }
   setSyncStatus('local', 'Menyambungkan ke server...');
   try{
-    const remote = await fetchRemoteExtra();
-    if(remote){
-      extra = { moms:{}, links:{}, evals:{}, subProjects:{}, customProjects:[], deletedIds:[], overrides:{}, ...remote };
-      try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(extra)); }catch(e){}
+    const remote = await fetchRemoteState();
+
+    if(remote.found && !localDirtySinceLoad){
+      // Server sudah punya data & belum ada perubahan lokal selama loading -> pakai data server.
+      extra = { moms:{}, links:{}, evals:{}, subProjects:{}, customProjects:[], deletedIds:[], overrides:{}, ...remote.data };
+      rebuildData();
+      DATA.forEach(p=> ensureExtraSlots(p));
+      saveExtraLocalOnly();
+      populateDirectorateFilter();
+      renderRows();
+      renderCharts();
+      if(currentProjectId !== null){
+        const p = DATA.find(x=>x.id===currentProjectId);
+        if(p){ document.getElementById('dName').textContent = p.name; document.getElementById('dDesc').textContent = p.desc; renderRingkasanTab(p); renderSubTab(p); }
+      }
     }
-    rebuildData();
-    DATA.forEach(p=> ensureExtraSlots(p));
-    await pushRemoteExtra();
-    populateDirectorateFilter();
-    renderRows();
-    renderCharts();
+
+    syncReady = true;
+
+    if(!remote.found){
+      // Belum ada baris sama sekali di server (pemakaian pertama kali) -> kirim data lokal sebagai data awal bersama.
+      await pushRemoteExtra();
+    } else if(localDirtySinceLoad){
+      // User sempat mengedit sebelum sinkronisasi selesai -> simpan perubahan itu ke server (bukan menimpa dengan data kosong).
+      await pushRemoteExtra();
+    }
+
     subscribeRealtime();
     setSyncStatus('live', 'Tersambung — data sama di semua browser');
   }catch(e){
     console.warn('Supabase sync gagal:', e);
-    setSyncStatus('error', 'Gagal sambung ke server — pakai data lokal');
+    syncReady = false;
+    setSyncStatus('error', 'Gagal sambung ke server — data lokal aman, coba refresh nanti');
   }
 }
 syncWithSupabaseOnLoad();
